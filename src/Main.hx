@@ -59,12 +59,28 @@ class Main {
 		});
 	}
 
-	static function authenticate(params, infos, callback:IncomingMessage->Void)
+	static function useProxy(repo:String)
+	{
+		var host = repo.split("/")[0].split(":")[0].toLowerCase();
+		for (entry in noProxy) {
+			if (entry == "*")
+				return false;
+			entry = entry.split(":")[0];
+			if (StringTools.startsWith(entry, "."))
+				entry = entry.substr(1);
+			if (host == entry || StringTools.endsWith(host, '.$entry'))
+				return false;
+		}
+		return true;
+	}
+
+	static function authenticate(params, infos, callback:Dynamic->IncomingMessage->Void)
 	{
 		println('INFO: authenticating on the upstream repo $infos');
 		var url = 'https://${params.repo}/info/refs?service=${params.service}';
-		var eopts = proxyAgent != null ? {agent: proxyAgent} : {};
-		var req = Https.request(url, eopts, callback);
+		var eopts = proxyAgent != null && useProxy(params.repo) ? {agent: proxyAgent} : {};
+		var req = Https.request(url, eopts, function (upRes) callback(null, upRes));
+		req.on("error", function (err) callback(err, null));
 		req.setHeader("User-Agent", "git/");
 		if (params.auth != null)
 			req.setHeader("Authorization", params.auth.authorization);
@@ -141,7 +157,13 @@ class Main {
 				'https://${params.auth.basic}@${params.repo}';
 			var local = Path.join(cacheDir, params.repo);
 
-			authenticate(params, infos, function (upRes) {
+			authenticate(params, infos, function (err, upRes) {
+				if (err != null) {
+					println('ERR: authenticating on the upstream repo $infos: $err');
+					res.statusCode = 502;
+					res.end();
+					return;
+				}
 				switch (upRes.statusCode) {
 				case 401, 403, 404:
 					res.writeHead(upRes.statusCode, upRes.headers);
@@ -203,6 +225,7 @@ class Main {
 	static var cacheDir = "/tmp/var/cache/git/";
 	static var listenPort = 8080;
 	static var proxyAgent = null;
+	static var noProxy = new Array<String>();
 	static var usage = "
 A caching Git HTTP server.
 
@@ -229,12 +252,22 @@ Options:
 		println('INFO: cache directory: $cacheDir');
 		println('INFO: listening to port: $listenPort');
 
+		// the upstream repos are accessed via https, so https_proxy is the
+		// relevant setting; http_proxy is still used if only that is set
 		var env = Sys.environment();
-		var proxyUrl = env["http_proxy"];
-		if (proxyUrl == null)
-			proxyUrl = env["HTTP_PROXY"];
+		function getEnv(names:Array<String>) {
+			for (name in names)
+				if (env[name] != null && env[name] != "")
+					return env[name];
+			return null;
+		}
+		var proxyUrl = getEnv(["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]);
 		if (proxyUrl != null)
 			proxyAgent = new HttpsProxyAgent(proxyUrl);
+		var noProxyList = getEnv(["no_proxy", "NO_PROXY"]);
+		if (noProxyList != null)
+			noProxy = [for (entry in noProxyList.toLowerCase().split(","))
+				if (StringTools.trim(entry) != "") StringTools.trim(entry)];
 
 		var server = Http.createServer(handleRequest);
 		server.setTimeout(120*60*1000); // 120 * 60 seconds * 1000 msecs

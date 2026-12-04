@@ -1,6 +1,6 @@
 import js.node.https.Agent;
 
-@:jsRequire('http-proxy-agent')
+@:jsRequire('https-proxy-agent', 'HttpsProxyAgent')
 extern class HttpsProxyAgent extends js.node.https.Agent {
     function new(proxy:String);
 }
